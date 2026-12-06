@@ -63,7 +63,7 @@ class ConfigPage(QWidget):
 
         params_layout.addWidget(QLabel("Qtd. CPUs:"))
         self.spin_cpus = QSpinBox() 
-        self.spin_cpus.setRange(1, 64) # limita de 1 a 64
+        self.spin_cpus.setRange(1, 100) # limita de 1 a 100
         self.spin_cpus.setValue(2) # valor inicial padrao 2
         params_layout.addWidget(self.spin_cpus) # bota campo de cpus no layout
 
