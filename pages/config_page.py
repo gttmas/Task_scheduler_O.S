@@ -126,7 +126,7 @@ class ConfigPage(QWidget):
         main_layout.addWidget(splitter, 1) # coloca o divisor no layout principal esticando
 
     #método que conecta alteracoes da tela pra avisar o resto do sistema
-    def combo(self): 
+    def connect_signals(self): 
         self.spin_cpus.valueChanged.connect(self.emit_config_changed) # dispara quando muda cpus
         self.combo_algorithm.currentIndexChanged.connect(self.emit_config_changed) # dispara quando muda algoritmo
         self.spin_quantum.valueChanged.connect(self.emit_config_changed) # dispara quando muda quantum
