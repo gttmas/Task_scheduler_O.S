@@ -184,6 +184,11 @@ class GanttPage(QWidget):
                         "tarefa_atendida_id": getattr(t, "tarefa_atendida_id", None),
                         "cpu_alocada": getattr(t, "cpu_alocada", None),
                         "eventos_absolutos": list(getattr(t, "eventos_absolutos", [])),
+                        "prazos_pendentes": [
+                            inst["prazo_absoluto"]
+                            for inst in getattr(t, "instancias_pendentes", [])
+                            if isinstance(inst, dict) and "prazo_absoluto" in inst
+                        ],
                     }
                     for t in snap["tcbs"]
                 ]
@@ -269,7 +274,7 @@ class GanttPage(QWidget):
                 # ------------------------------- trecho que desenha os eventos com os símbolos ---------------------------
 
                 # EVENTO: chegada (release) conforme o tipo de entidade (não aplica a servidores)
-                if not is_server:
+                if not is_server and tcb.estado != "CANCELADA":
                     is_release = False
                     if tipo_entidade == "ESPORADICA":
                         is_release = (t in eventos_absolutos)
@@ -277,8 +282,9 @@ class GanttPage(QWidget):
                         is_release = (t == tcb.ingresso)
                     else:
                         is_release = (
-                            t == tcb.ingresso or
-                            (prev_tcb and prev_tcb.estado == "CONCLUIDA" and tcb.estado in ["PRONTA", "EXECUTANDO"])
+                            t == tcb.ingresso
+                            or (prev_tcb and prev_tcb.estado in ["CONCLUIDA", "AGUARDANDO"] and tcb.estado in ["PRONTA", "EXECUTANDO"])
+                            or (prev_tcb and prev_tcb.execucoes_concluidas < tcb.execucoes_concluidas and tcb.estado in ["PRONTA", "EXECUTANDO"])
                         )
 
                     if is_release:
@@ -304,11 +310,19 @@ class GanttPage(QWidget):
                         self.ax.text(t, y_pos, "▶", color="#F39C12", ha="center", va="center", fontsize=9, zorder=4)
 
                 # EVENTO: tarefa estourou o prazo (ignora servidores e tarefas inativas/concluídas)
+                prazos_pendentes = [
+                    inst["prazo_absoluto"]
+                    for inst in getattr(tcb, "instancias_pendentes", [])
+                    if isinstance(inst, dict) and "prazo_absoluto" in inst
+                ]
+                estourou_prazo = (
+                    (tcb.prazo_absoluto is not None and t == tcb.prazo_absoluto)
+                    or (tipo_entidade == "ESPORADICA" and t in prazos_pendentes)
+                )
                 if (
                     not is_server
                     and getattr(tcb, "prazo_relativo", 0) > 0
-                    and tcb.prazo_absoluto is not None
-                    and t == tcb.prazo_absoluto
+                    and estourou_prazo
                     and tcb.estado not in ["CONCLUIDA", "CANCELADA", "NÃO INICIADA", "AGUARDANDO"]
                 ):
                     # representado por um triângulo vermelho
@@ -446,7 +460,7 @@ class GanttPage(QWidget):
                     prev_tcb = prev_tcbs.get(tid)
                     
                     # EVENTO: Chegada (▲ verde) - apenas para tarefas
-                    if not is_server:
+                    if not is_server and tcb["estado"] != "CANCELADA":
                         is_release = False
                         if tipo_entidade == "ESPORADICA":
                             is_release = (t in eventos_absolutos)
@@ -454,8 +468,9 @@ class GanttPage(QWidget):
                             is_release = (t == tcb["ingresso"])
                         else:
                             is_release = (
-                                t == tcb["ingresso"] or
-                                (prev_tcb and prev_tcb["estado"] == "CONCLUIDA" and tcb["estado"] in ["PRONTA", "EXECUTANDO"])
+                                t == tcb["ingresso"]
+                                or (prev_tcb and prev_tcb["estado"] in ["CONCLUIDA", "AGUARDANDO"] and tcb["estado"] in ["PRONTA", "EXECUTANDO"])
+                                or (prev_tcb and prev_tcb.get("execucoes_concluidas", 0) < tcb.get("execucoes_concluidas", 0) and tcb["estado"] in ["PRONTA", "EXECUTANDO"])
                             )
 
                         if is_release:
@@ -478,11 +493,15 @@ class GanttPage(QWidget):
                     
                     # EVENTO: Perda de Prazo (▼ vermelho) - apenas para tarefas ativas
                     prazo_abs = tcb.get("prazo_absoluto")
+                    prazos_pendentes = tcb.get("prazos_pendentes", [])
+                    estourou_prazo = (
+                        (prazo_abs is not None and t == prazo_abs)
+                        or (tipo_entidade == "ESPORADICA" and t in prazos_pendentes)
+                    )
                     if (
                         not is_server
                         and tcb.get("prazo_relativo", 0) > 0
-                        and prazo_abs is not None
-                        and t == prazo_abs
+                        and estourou_prazo
                         and tcb["estado"] not in ["CONCLUIDA", "CANCELADA", "NÃO INICIADA", "AGUARDANDO"]
                     ):
                         ax.text(t, y_pos + 0.38, "▼", color="#E74C3C", ha="center", va="center", fontsize=9, zorder=6)

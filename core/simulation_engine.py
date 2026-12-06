@@ -193,8 +193,12 @@ class SimulationEngine:
             tcb.capacidade_total = new_duracao
             tcb.capacidade_restante = min(tcb.capacidade_restante, new_duracao)
 
-        # recalcula o prazo absoluto e avisa o escalonador
-        if tcb.proximo_release is not None:
+        # recalcula o prazo absoluto (incluindo instâncias pendentes em esporádicas)
+        if tcb.tipo_entidade == "ESPORADICA" and tcb.instancias_pendentes:
+            for inst in tcb.instancias_pendentes:
+                inst["prazo_absoluto"] = inst["release"] + tcb.prazo_relativo
+            tcb.prazo_absoluto = tcb.instancias_pendentes[0]["prazo_absoluto"]
+        elif tcb.proximo_release is not None:
             tcb.prazo_absoluto = tcb.proximo_release + tcb.prazo_relativo
 
         self._check_releases_and_allocate()
@@ -236,13 +240,19 @@ class SimulationEngine:
                     tcb.proximo_release += tcb.periodo
                 tcb.prazo_absoluto = tcb.proximo_release + tcb.prazo_relativo
 
-            # insere na fila de aguardo correspondente caso não esteja lá
-            if tcb not in target_queue:
+            # para esporádicas com instâncias pendentes, reinsere todas na fila aperiódica
+            if tcb.tipo_entidade == "ESPORADICA" and tcb.instancias_pendentes:
+                ja_enfileiradas = sum(1 for item in target_queue if item is tcb)
+                faltantes = len(tcb.instancias_pendentes) - ja_enfileiradas
+                for _ in range(max(0, faltantes)):
+                    target_queue.append(tcb)
+            elif tcb not in target_queue:
                 target_queue.append(tcb)
         else:
-            # se foi suspensa ou cancelada, tira da fila de aguardo
-            if tcb in target_queue:
-                target_queue.remove(tcb)
+            # se foi suspensa ou cancelada, remove todas as ocorrências da fila de aguardo
+            target_queue[:] = [item for item in target_queue if item is not tcb]
+            if new_state == "CANCELADA" and tcb.tipo_entidade == "ESPORADICA":
+                tcb.instancias_pendentes.clear()
 
         self.save_snapshot()
 
@@ -293,7 +303,7 @@ class SimulationEngine:
 
         # para cada CPU existente:
         for cpu in self.cpus:
-            cpu.tick() # avança o tempo interno da CPU
+            cpu.tick()  # avança o tempo interno da CPU
 
             # se ela tiver uma tarefa ou servidor rodando no momento:
             if cpu.current_task_id and cpu.current_task_id in tcb_map:
@@ -306,7 +316,7 @@ class SimulationEngine:
                     continue
 
                 # --- CASO 2: A CPU ESTÁ EXECUTANDO UMA TAREFA PERIÓDICA NORMAL ---
-                running_task.duracao_restante -= 1 # diminui o tempo que falta para a tarefa acabar
+                running_task.duracao_restante -= 1  # diminui o tempo que falta para a tarefa acabar
 
                 # se a tarefa concluiu a sua execução:
                 if running_task.duracao_restante <= 0:
@@ -338,21 +348,31 @@ class SimulationEngine:
 
             # se a tarefa atendida concluiu sua execução:
             if client_task.duracao_restante <= 0:
-                client_task.estado = "CONCLUIDA"
                 client_task.execucoes_concluidas += 1
                 client_task.cpu_alocada = None
                 server.tarefa_atendida_id = None
 
-                # se for esporádica, prepara o próximo evento da lista (se existir)
                 if client_task.tipo_entidade == "ESPORADICA":
-                    client_task.proximo_evento_idx += 1
-                    if client_task.proximo_evento_idx < len(client_task.eventos_absolutos):
-                        next_rel = client_task.eventos_absolutos[client_task.proximo_evento_idx]
-                        client_task.proximo_release = next_rel
-                        client_task.prazo_absoluto = next_rel + client_task.prazo_relativo
-                        client_task.duracao_restante = client_task.duracao_total
+                    # remove apenas a instância concluída; o avanço de proximo_evento_idx é feito no escalonador
+                    if client_task.instancias_pendentes:
+                        client_task.instancias_pendentes.pop(0)
+
+                    client_task.duracao_restante = client_task.duracao_total
+
+                    # se ainda houver outras ativações pendentes na fila, atualiza o prazo para a mais antiga
+                    if client_task.instancias_pendentes:
+                        client_task.prazo_absoluto = client_task.instancias_pendentes[0]["prazo_absoluto"]
+                        client_task.estado = "PRONTA"
                     else:
-                        client_task.proximo_release = None
+                        client_task.estado = "CONCLUIDA"
+                        if client_task.proximo_evento_idx < len(client_task.eventos_absolutos):
+                            next_rel = client_task.eventos_absolutos[client_task.proximo_evento_idx]
+                            client_task.proximo_release = next_rel
+                            client_task.prazo_absoluto = next_rel + client_task.prazo_relativo
+                        else:
+                            client_task.proximo_release = None
+                else:
+                    client_task.estado = "CONCLUIDA"
 
         # controle de capacidade conforme o tipo do servidor
         if server.tipo_servidor in ("PS", "DS", "SS"):
@@ -361,7 +381,7 @@ class SimulationEngine:
 
             # no Sporadic Server (SS), agenda a recarga de 1 unidade após o período do servidor
             if server.tipo_servidor == "SS":
-                server.recargas_pendentes.append((self.current_tick + 1 + server.periodo, 1))
+                server.recargas_pendentes.append((self.current_tick + server.periodo, 1))
 
             # se a capacidade do servidor acabou neste tick, devolve tarefa pendente e libera a CPU
             if server.capacidade_restante <= 0:
@@ -379,9 +399,9 @@ class SimulationEngine:
     def step_back(self) -> Dict[str, Any]:
         """Volta a simulação em um segundo resgatando a foto passada."""
         if len(self.history) > 1:
-            self.history.pop() # remove o estado mais recente
-            previous_snapshot = self.history[-1] # pega o estado anterior
-            self.restore_snapshot(previous_snapshot) # aplica os dados no motor
+            self.history.pop()  # remove o estado mais recente
+            previous_snapshot = self.history[-1]  # pega o estado anterior
+            self.restore_snapshot(previous_snapshot)  # aplica os dados no motor
         return self.get_current_state()
 
     def get_current_state(self) -> Dict[str, Any]:
@@ -422,6 +442,14 @@ class SimulationEngine:
         return self.get_current_state()
 
     def _release_server_client(self, server: TaskControlBlock):
+        """Devolve a tarefa atendida por um servidor para o início da fila aperiódica."""
+        if server.is_server and server.tarefa_atendida_id:
+            client_task = next((t for t in self.tcbs if t.id == server.tarefa_atendida_id), None)
+            if client_task and client_task.estado not in ["CONCLUIDA", "CANCELADA", "SUSPENSA"]:
+                client_task.estado = "PRONTA"
+                client_task.cpu_alocada = None
+                self.aperiodic_queue.insert(0, client_task)
+            server.tarefa_atendida_id = None
         """Devolve a tarefa atendida por um servidor para o início da fila aperiódica."""
         if server.is_server and server.tarefa_atendida_id:
             client_task = next((t for t in self.tcbs if t.id == server.tarefa_atendida_id), None)

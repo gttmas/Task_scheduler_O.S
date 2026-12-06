@@ -8,7 +8,7 @@ class TaskControlBlock:
     def __init__(self, task_data: dict):
         # Parâmetros fixos
         self.id = str(task_data["id"]).strip()
-        self.color = str(task_data.get("color", "FF5733"))
+        self.color = str(task_data.get("color", "FF5733")).strip().lstrip("#").upper()
         self.ingresso = int(task_data["ingresso"])
         self.duracao_total = int(task_data["duracao"])
         self.periodo = int(task_data["periodo"])
@@ -30,6 +30,8 @@ class TaskControlBlock:
         self.tempo_min_entre_chegadas = abs(self.periodo) if self.tipo_entidade == "ESPORADICA" else 0
         self.eventos_absolutos = self._parse_eventos_esporadicos()
         self.proximo_evento_idx = 0
+        # Fila de instâncias ativas/pendentes: [{"release": int, "prazo_absoluto": int}, ...]
+        self.instancias_pendentes: list[dict] = []
 
         # Controle específico de servidores (BS, PS, DS, SS)
         self.capacidade_total = self.duracao_total if self.tipo_entidade == "SERVIDOR" else 0
