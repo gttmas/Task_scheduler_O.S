@@ -63,7 +63,11 @@ class ConfigPage(QWidget):
 
         params_layout.addWidget(QLabel("Qtd. CPUs:"))
         self.spin_cpus = QSpinBox() 
+<<<<<<< HEAD
         self.spin_cpus.setRange(1, 100) # limita de 1 a 100
+=======
+        self.spin_cpus.setRange(1, 100) # limita de 1 a 64
+>>>>>>> 7575a95 (aa)
         self.spin_cpus.setValue(2) # valor inicial padrao 2
         params_layout.addWidget(self.spin_cpus) # bota campo de cpus no layout
 
@@ -125,7 +129,7 @@ class ConfigPage(QWidget):
         main_layout.addWidget(splitter, 1) # coloca o divisor no layout principal esticando
 
     #método que conecta alteracoes da tela pra avisar o resto do sistema
-    def connect_signals(self): 
+    def combo(self): 
         self.spin_cpus.valueChanged.connect(self.emit_config_changed) # dispara quando muda cpus
         self.combo_algorithm.currentIndexChanged.connect(self.emit_config_changed) # dispara quando muda algoritmo
         self.spin_quantum.valueChanged.connect(self.emit_config_changed) # dispara quando muda quantum

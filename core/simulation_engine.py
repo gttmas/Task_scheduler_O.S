@@ -51,8 +51,8 @@ class SimulationEngine:
             for cpu in self.cpus[new_count:]:
                 # caso a CPU removida estivesse executando uma tarefa, devolve ela para a fila de prontas
                 if cpu.current_task_id:
-                    tcb = next((t for t in self.tcbs if t.id == cpu.current_task_id), None)
-                    if tcb and tcb not in self.ready_queue:
+                    tcb = next((t for t in self.tcbs if t.id == cpu.current_task_id), None)#pega a task com id que tava executando
+                    if tcb and (tcb not in self.ready_queue):
                         tcb.estado = "PRONTA"
                         tcb.cpu_alocada = None
                         self.ready_queue.append(tcb)
@@ -310,7 +310,7 @@ class SimulationEngine:
         return self.get_current_state()
 
     def get_current_state(self) -> Dict[str, Any]:
-        """Retorna o boletim de notícias com tudo que está acontecendo no momento atual."""
+        """Retorna a config atual com tudo que está acontecendo no momento atual."""
         return {
             "tick": self.current_tick,
             "cpus": self.cpus,
