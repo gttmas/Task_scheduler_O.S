@@ -29,7 +29,7 @@ class GanttPage(QWidget):
         # características da página
         self.figure = Figure(figsize=(8, 4), dpi=100)
         self.figure.patch.set_facecolor('#1E1E1E') # cor do fundo da página
-        self.ax = self.figure.add_subplot(111) # colocamos uma área para os eixos (axes)
+        self.ax = self.figure.add_subplot(111) # colocamos uma área para os eixos 
         self.canvas = FigureCanvasQTAgg(self.figure) # comunicação entre MatPlotLib e PySide6 (tela em widget)
 
         # coloca o diagrama dentro de uma barra de rolagem

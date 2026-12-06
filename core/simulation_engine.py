@@ -385,7 +385,7 @@ class SimulationEngine:
         return self.get_current_state()
 
     def get_current_state(self) -> Dict[str, Any]:
-        """Retorna o boletim de notícias com tudo que está acontecendo no momento atual."""
+        """Retorna a config atual com tudo que está acontecendo no momento atual."""
         return {
             "tick": self.current_tick,
             "cpus": self.cpus,
