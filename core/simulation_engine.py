@@ -4,15 +4,16 @@ from core.cpu import CPU
 from schedulers import run_scheduler
 import re
 
+
 def is_valid_hex_color(color_str: str) -> bool:
     """Verifica se a string é um código hexadecimal de cor válido (ex: FF5733 ou #FF5733)"""
     # verifica se a variável está vazia ou não é texto
     if not color_str or not isinstance(color_str, str):
         return False
-        
+
     # remove o símbolo '#' e espaços em branco
     clean = color_str.lstrip('#').strip()
-    
+
     # garante que a cor tem exatamente 3 ou 6 caracteres hexadecimais
     return bool(re.fullmatch(r'^[0-9a-fA-F]{6}$', clean) or re.fullmatch(r'^[0-9a-fA-F]{3}$', clean))
 
@@ -26,7 +27,8 @@ class SimulationEngine:
         self.current_tick: int = 0
         self.cpus: List[CPU] = []
         self.tcbs: List[TaskControlBlock] = []
-        self.ready_queue: List[TaskControlBlock] = []
+        self.ready_queue: List[TaskControlBlock] = []       # fila de prontas (periódicas e servidores)
+        self.aperiodic_queue: List[TaskControlBlock] = []   # fila separada para aperiódicas e esporádicas
         self.history: List[Dict[str, Any]] = []
 
     def init_from_config(self, config_data: Dict[str, Any]):
@@ -37,7 +39,7 @@ class SimulationEngine:
     def set_cpu_count(self, new_count: int):
         """Muda a quantidade de processadores dinamicamente durante a execução."""
         current_count = len(self.cpus)
-        
+
         # se o número for inválido ou igual ao atual, ignora
         if new_count == current_count or new_count < 1:
             return
@@ -52,10 +54,10 @@ class SimulationEngine:
                 # caso a CPU removida estivesse executando uma tarefa, devolve ela para a fila de prontas
                 if cpu.current_task_id:
                     tcb = next((t for t in self.tcbs if t.id == cpu.current_task_id), None)
-                    if tcb and tcb not in self.ready_queue:
+                    if tcb:
+                        self._release_server_client(tcb)
                         tcb.estado = "PRONTA"
                         tcb.cpu_alocada = None
-                        self.ready_queue.append(tcb)
             # atualiza a lista de CPUs apenas com as que sobraram
             self.cpus = self.cpus[:new_count]
 
@@ -63,6 +65,12 @@ class SimulationEngine:
         self.raw_config["cpus"] = new_count
         if self.history:
             self.history[-1] = self.create_snapshot()
+
+    def _get_queue_for_tcb(self, tcb: TaskControlBlock) -> List[TaskControlBlock]:
+        """Retorna a fila correta (periódica/servidor ou aperiódica/esporádica) para a TCB."""
+        if tcb.tipo_entidade in ("APERIODICA", "ESPORADICA"):
+            return self.aperiodic_queue
+        return self.ready_queue
 
     def reset(self):
         """Reinicia todo o estado do motor para o tempo zero."""
@@ -77,8 +85,9 @@ class SimulationEngine:
         raw_tasks = self.raw_config.get("tasks", [])
         self.tcbs = [TaskControlBlock(t) for t in raw_tasks if isinstance(t, dict)]
 
-        # esvazia a fila de prontas, aciona o escalonador e salva o primeiro registro
+        # esvazia as filas de prontas, aciona o escalonador e salva o primeiro registro
         self.ready_queue = []
+        self.aperiodic_queue = []
         self._check_releases_and_allocate()
         self.save_snapshot()
 
@@ -93,19 +102,22 @@ class SimulationEngine:
             return False, "Erro: Duração, Período e Prazo devem ser números inteiros.", None
 
         # ---------------------------------- validações de entrada ----------------------------------
-        
+
         color = str(task_data.get("color", "")).strip()
         if not is_valid_hex_color(color):
             return False, f"Erro: A cor '{color}' é inválida.", None
-
-        if periodo <= 0:
-            return False, f"Erro: O período ({periodo}) deve ser > 0. Tarefas aperiódicas não são permitidas no Projeto A.", None
 
         if duracao <= 0:
             return False, f"Erro: A duração ({duracao}) deve ser > 0.", None
 
         if prazo <= 0:
             return False, f"Erro: O prazo ({prazo}) deve ser > 0.", None
+
+        # se for esporádica (periodo < 0), garante que há eventos informados
+        if periodo < 0:
+            eventos = str(task_data.get("eventos", "-")).strip()
+            if not eventos or eventos == "-":
+                return False, "Erro: Tarefas esporádicas (período < 0) exigem lista de eventos.", None
 
         # se não houver tempo de ingresso definido ou for passado, assume o momento atual (tick)
         if "ingresso" not in task_data or int(task_data.get("ingresso", 0)) < self.current_tick:
@@ -115,8 +127,9 @@ class SimulationEngine:
 
         # cria o objeto da nova tarefa e define seus prazos baseados no ingresso
         new_tcb = TaskControlBlock(task_data)
-        new_tcb.proximo_release = new_tcb.ingresso
-        new_tcb.prazo_absoluto = new_tcb.proximo_release + new_tcb.prazo_relativo
+        if new_tcb.tipo_entidade != "ESPORADICA":
+            new_tcb.proximo_release = new_tcb.ingresso
+            new_tcb.prazo_absoluto = new_tcb.proximo_release + new_tcb.prazo_relativo
 
         # segurança: se já existir uma tarefa com esse ID, adiciona um sufixo numérico (ex: T1_1)
         existing_ids = {t.id for t in self.tcbs}
@@ -130,7 +143,7 @@ class SimulationEngine:
         self.tcbs.append(new_tcb)
         self._check_releases_and_allocate()
         self.save_snapshot()
-        
+
         return True, f"Sucesso: Tarefa '{new_tcb.id}' injetada no Tick {self.current_tick}.", new_tcb
 
     def update_task_properties_manually(self, task_id: str, new_params: dict) -> tuple[bool, str]:
@@ -157,9 +170,6 @@ class SimulationEngine:
         except (ValueError, TypeError):
             return False, "Erro de Validação: Duração, Período e Prazo devem ser números inteiros válidos."
 
-        if new_periodo <= 0:
-            return False, f"Alteração Rejeitada: O período ({new_periodo}) deve ser > 0. Tarefas aperiódicas ou esporádicas só são permitidas no Projeto B."
-
         if new_duracao <= 0:
             return False, f"Alteração Rejeitada: A duração ({new_duracao}) deve ser um valor positivo maior que zero."
 
@@ -177,9 +187,15 @@ class SimulationEngine:
         executado = max(0, tcb.duracao_total - tcb.duracao_restante)
         tcb.duracao_total = new_duracao
         tcb.duracao_restante = max(1, new_duracao - executado)
-        
+
+        # se for servidor, atualiza também a capacidade total
+        if tcb.is_server:
+            tcb.capacidade_total = new_duracao
+            tcb.capacidade_restante = min(tcb.capacidade_restante, new_duracao)
+
         # recalcula o prazo absoluto e avisa o escalonador
-        tcb.prazo_absoluto = tcb.proximo_release + tcb.prazo_relativo
+        if tcb.proximo_release is not None:
+            tcb.prazo_absoluto = tcb.proximo_release + tcb.prazo_relativo
 
         self._check_releases_and_allocate()
         self.save_snapshot()
@@ -194,7 +210,7 @@ class SimulationEngine:
             return
 
         old_state = tcb.estado
-        
+
         # se já estava cancelada, não permite mudar de estado
         if old_state == "CANCELADA":
             return
@@ -204,26 +220,29 @@ class SimulationEngine:
 
         # se ela estava sendo processada e foi parada, libera a CPU que estava ocupada
         if old_state == "EXECUTANDO" and new_state in ["SUSPENSA", "CANCELADA"]:
+            self._release_server_client(tcb)
             for cpu in self.cpus:
                 if cpu.current_task_id == tcb.id:
                     cpu.release_task(tcb)
                     break
 
+        target_queue = self._get_queue_for_tcb(tcb)
+
         # se a intenção for deixar ela pronta para executar:
         if new_state == "PRONTA":
-            # arruma o ciclo dela caso tenha ficado parada por muito tempo
-            if tcb.proximo_release < self.current_tick:
+            # arruma o ciclo dela caso tenha ficado parada por muito tempo (apenas se tiver período > 0)
+            if tcb.periodo > 0 and tcb.proximo_release is not None and tcb.proximo_release < self.current_tick:
                 while tcb.proximo_release < self.current_tick:
                     tcb.proximo_release += tcb.periodo
                 tcb.prazo_absoluto = tcb.proximo_release + tcb.prazo_relativo
 
-            # insere na fila de aguardo caso não esteja lá
-            if tcb not in self.ready_queue:
-                self.ready_queue.append(tcb)
+            # insere na fila de aguardo correspondente caso não esteja lá
+            if tcb not in target_queue:
+                target_queue.append(tcb)
         else:
             # se foi suspensa ou cancelada, tira da fila de aguardo
-            if tcb in self.ready_queue:
-                self.ready_queue.remove(tcb)
+            if tcb in target_queue:
+                target_queue.remove(tcb)
 
         self.save_snapshot()
 
@@ -234,6 +253,7 @@ class SimulationEngine:
             tcbs=self.tcbs,
             cpus=self.cpus,
             ready_queue=self.ready_queue,
+            aperiodic_queue=self.aperiodic_queue,
             current_tick=self.current_tick,
             algorithm=selected_algorithm
         )
@@ -252,7 +272,8 @@ class SimulationEngine:
             "tick": self.current_tick,
             "cpus": [cpu.clone() for cpu in self.cpus],
             "tcbs": [tcb.clone() for tcb in self.tcbs],
-            "ready_queue_ids": [tcb.id for tcb in self.ready_queue]
+            "ready_queue_ids": [tcb.id for tcb in self.ready_queue],
+            "aperiodic_queue_ids": [tcb.id for tcb in self.aperiodic_queue]
         }
 
     def restore_snapshot(self, snapshot: Dict[str, Any]):
@@ -260,36 +281,43 @@ class SimulationEngine:
         self.current_tick = snapshot["tick"]
         self.cpus = [cpu.clone() for cpu in snapshot["cpus"]]
         self.tcbs = [tcb.clone() for tcb in snapshot["tcbs"]]
-        
-        # refaz a fila de prontas conectando as tarefas com seus ID's
+
+        # refaz as filas de prontas conectando as tarefas com seus ID's
         tcb_map = {tcb.id: tcb for tcb in self.tcbs}
-        self.ready_queue = [tcb_map[tid] for tid in snapshot["ready_queue_ids"] if tid in tcb_map]
+        self.ready_queue = [tcb_map[tid] for tid in snapshot.get("ready_queue_ids", []) if tid in tcb_map]
+        self.aperiodic_queue = [tcb_map[tid] for tid in snapshot.get("aperiodic_queue_ids", []) if tid in tcb_map]
 
     def step_forward(self) -> Dict[str, Any]:
         """Avança a simulação em um segundo (tick) e processa as tarefas."""
-        system_quantum = self.raw_config.get("quantum", 1)
         tcb_map = {tcb.id: tcb for tcb in self.tcbs}
-        
+
         # para cada CPU existente:
         for cpu in self.cpus:
             cpu.tick() # avança o tempo interno da CPU
-            
-            # se ela tiver uma tarefa rodando no momento:
+
+            # se ela tiver uma tarefa ou servidor rodando no momento:
             if cpu.current_task_id and cpu.current_task_id in tcb_map:
                 running_task = tcb_map[cpu.current_task_id]
-                running_task.duracao_restante -= 1 # diminui o tempo que falta para a tarefa acabar
                 cpu.quantum_counter += 1
+
+                # --- CASO 1: A CPU ESTÁ EXECUTANDO UM SERVIDOR (BS, PS, DS, SS) ---
+                if running_task.is_server:
+                    self._process_server_tick(cpu, running_task, tcb_map)
+                    continue
+
+                # --- CASO 2: A CPU ESTÁ EXECUTANDO UMA TAREFA PERIÓDICA NORMAL ---
+                running_task.duracao_restante -= 1 # diminui o tempo que falta para a tarefa acabar
 
                 # se a tarefa concluiu a sua execução:
                 if running_task.duracao_restante <= 0:
                     running_task.estado = "CONCLUIDA"
                     running_task.execucoes_concluidas += 1
-                    
+
                     # reseta os valores para a próxima vez que ela for liberada (por causa do período)
                     running_task.duracao_restante = running_task.duracao_total
                     running_task.proximo_release += running_task.periodo
                     running_task.prazo_absoluto = running_task.proximo_release + running_task.prazo_relativo
-                    
+
                     # tira a tarefa da CPU
                     cpu.release_task(running_task)
 
@@ -297,9 +325,56 @@ class SimulationEngine:
         self.current_tick += 1
         self._check_releases_and_allocate()
         self.save_snapshot()
-        
+
         # retorna tudo o que mudou
         return self.get_current_state()
+
+    def _process_server_tick(self, cpu: CPU, server: TaskControlBlock, tcb_map: Dict[str, TaskControlBlock]):
+        """Processa 1 tick de execução de um servidor atendendo uma tarefa aperiódica/esporádica."""
+        # consome 1 tick da tarefa aperiódica/esporádica que está sendo atendida pelo servidor
+        if server.tarefa_atendida_id and server.tarefa_atendida_id in tcb_map:
+            client_task = tcb_map[server.tarefa_atendida_id]
+            client_task.duracao_restante -= 1
+
+            # se a tarefa atendida concluiu sua execução:
+            if client_task.duracao_restante <= 0:
+                client_task.estado = "CONCLUIDA"
+                client_task.execucoes_concluidas += 1
+                client_task.cpu_alocada = None
+                server.tarefa_atendida_id = None
+
+                # se for esporádica, prepara o próximo evento da lista (se existir)
+                if client_task.tipo_entidade == "ESPORADICA":
+                    client_task.proximo_evento_idx += 1
+                    if client_task.proximo_evento_idx < len(client_task.eventos_absolutos):
+                        next_rel = client_task.eventos_absolutos[client_task.proximo_evento_idx]
+                        client_task.proximo_release = next_rel
+                        client_task.prazo_absoluto = next_rel + client_task.prazo_relativo
+                        client_task.duracao_restante = client_task.duracao_total
+                    else:
+                        client_task.proximo_release = None
+
+        # controle de capacidade conforme o tipo do servidor
+        if server.tipo_servidor in ("PS", "DS", "SS"):
+            server.capacidade_restante = max(0, server.capacidade_restante - 1)
+            server.duracao_restante = server.capacidade_restante
+
+            # no Sporadic Server (SS), agenda a recarga de 1 unidade após o período do servidor
+            if server.tipo_servidor == "SS":
+                server.recargas_pendentes.append((self.current_tick + 1 + server.periodo, 1))
+
+            # se a capacidade do servidor acabou neste tick, devolve tarefa pendente e libera a CPU
+            if server.capacidade_restante <= 0:
+                self._release_server_client(server)
+                server.estado = "CONCLUIDA"
+                server.execucoes_concluidas += 1
+                cpu.release_task(server)
+
+        elif server.tipo_servidor == "BS":
+            # Background Server libera a CPU se não houver mais tarefa sendo atendida
+            if server.tarefa_atendida_id is None:
+                server.estado = "PRONTA"
+                cpu.release_task(server)
 
     def step_back(self) -> Dict[str, Any]:
         """Volta a simulação em um segundo resgatando a foto passada."""
@@ -316,6 +391,7 @@ class SimulationEngine:
             "cpus": self.cpus,
             "tcbs": self.tcbs,
             "ready_queue": self.ready_queue,
+            "aperiodic_queue": self.aperiodic_queue,
             "algorithm": self.raw_config.get("algorithm", "RM"),
             "quantum": self.raw_config.get("quantum", 1),
             "history": self.history,
@@ -325,9 +401,18 @@ class SimulationEngine:
     @property
     def is_finished(self) -> bool:
         """Checa se todas as tarefas já cumpriram seu limite de execuções."""
-        if not self.tcbs:
+        non_server_tasks = [tcb for tcb in self.tcbs if not tcb.is_server]
+        if not non_server_tasks:
             return False
-        return all(tcb.execucoes_concluidas >= tcb.limite_execucoes for tcb in self.tcbs)
+
+        for tcb in non_server_tasks:
+            if tcb.tipo_entidade == "ESPORADICA":
+                limite = len(tcb.eventos_absolutos)
+            else:
+                limite = tcb.limite_execucoes
+            if tcb.execucoes_concluidas < limite:
+                return False
+        return True
 
     def run_full_simulation(self) -> dict:
         """Roda a simulação inteira de uma vez até ela acabar (ou travar no limite de segurança)."""
@@ -335,3 +420,14 @@ class SimulationEngine:
         while not self.is_finished and self.current_tick < LIMITE_SEGURANCA:
             self.step_forward()
         return self.get_current_state()
+
+    def _release_server_client(self, server: TaskControlBlock):
+        """Devolve a tarefa atendida por um servidor para o início da fila aperiódica."""
+        if server.is_server and server.tarefa_atendida_id:
+            client_task = next((t for t in self.tcbs if t.id == server.tarefa_atendida_id), None)
+            if client_task and client_task.estado not in ["CONCLUIDA", "CANCELADA", "SUSPENSA"]:
+                client_task.estado = "PRONTA"
+                client_task.cpu_alocada = None
+                if client_task not in self.aperiodic_queue:
+                    self.aperiodic_queue.insert(0, client_task)
+            server.tarefa_atendida_id = None

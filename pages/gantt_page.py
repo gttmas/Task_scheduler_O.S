@@ -4,7 +4,6 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 
-# Importações do Matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
@@ -56,17 +55,17 @@ class GanttPage(QWidget):
         row1_layout.setSpacing(30)
 
         # explica o que cada símbolo da primeira linha da legenda significa
-        lbl_leg1 = QLabel("<span style='color:#2ECC71;'>■</span> Executando (Cor da Tarefa)") # tarefas coloridas estão sendo executadas naquele tick
-        lbl_leg2 = QLabel("⬜ Fila de Prontas (Aguardando)") # tarefas brancas estão na fila de prontas
+        lbl_leg1 = QLabel("<span style='color:#2ECC71;'>■</span> Executando (Cor da Tarefa / Servidor)") # tarefas/servidores coloridos estão sendo executados naquele tick
+        lbl_leg2 = QLabel("⬜ Fila de Prontas (Aguardando CPU)") # tarefas brancas estão na fila de prontas
         lbl_leg3 = QLabel("▧ Suspensa") # tarefas hashuradas estão suspensas
-        lbl_leg4 = QLabel("[Vazio] Concluída ou Não Iniciada") # tarefas sem representação estão concluídas ou não iniciadas
+        lbl_leg4 = QLabel("[Vazio] Concluída, Não Iniciada ou Servidor Ocioso") # sem representação quando inativas
 
         # adiciona as legendas acima na primeira linha de legendas
         for lbl in [lbl_leg1, lbl_leg2, lbl_leg3, lbl_leg4]:
             lbl.setStyleSheet("font-size: 11px; font-weight: bold;")
             row1_layout.addWidget(lbl)
 
-        # alinha a primeira linha da legenda no centro
+        # alinha a segunda linha da legenda no centro
         row2_layout = QHBoxLayout()
         row2_layout.setAlignment(Qt.AlignCenter)
         row2_layout.setSpacing(30)
@@ -74,8 +73,8 @@ class GanttPage(QWidget):
         # explica o que cada símbolo da segunda linha da legenda significa
         lbl_ev1 = QLabel("<span style='color:#00FF00;'>▲</span> Chegada (Release)") # um triângulo verde representa a chegada das tarefas
         lbl_ev2 = QLabel("<span style='color:#00BFFF;'>■</span> Término") # um quadrado azul indica o fim de uma execução da tarefa
-        lbl_ev3 = QLabel("<span style='color:#F39C12;'>■</span> Início Suspensão") # um quadrado laranja indica o momento que a task é supensa
-        lbl_ev4 = QLabel("<span style='color:#F39C12;'>▶</span> Fim Suspensão") # um "play" laranja representa a task parando de ficar supensa
+        lbl_ev3 = QLabel("<span style='color:#F39C12;'>■</span> Início Suspensão") # um quadrado laranja indica o momento que a task é suspensa
+        lbl_ev4 = QLabel("<span style='color:#F39C12;'>▶</span> Fim Suspensão") # um "play" laranja representa a task parando de ficar suspensa
         lbl_ev5 = QLabel("<span style='color:#E74C3C;'>▼</span> Perda de Prazo") # um triângulo vermelho indica que a tarefa estourou o prazo
 
         # adiciona as legendas acima na segunda linha de legendas
@@ -98,6 +97,17 @@ class GanttPage(QWidget):
 
         # adiciona o widget na página
         layout.addWidget(bottom_box)
+
+    @staticmethod
+    def _format_y_label(tid: str, tipo_entidade: str, tipo_servidor: str | None) -> str:
+        """Formata o rótulo do eixo Y para diferenciar periódicas, aperiódicas, esporádicas e servidores."""
+        if tipo_entidade == "SERVIDOR" and tipo_servidor:
+            return f"{tid} [{tipo_servidor}]"
+        if tipo_entidade == "APERIODICA":
+            return f"{tid} [AP]"
+        if tipo_entidade == "ESPORADICA":
+            return f"{tid} [ESP]"
+        return tid
 
     def render_state(self, state: dict):
         """Desenha o gráfico consumindo o histórico salvo pelo Motor.
@@ -126,23 +136,31 @@ class GanttPage(QWidget):
         # define uma grade pontilhada para facilitar a visualização dos ticks
         self.ax.grid(True, axis='x', linestyle=':', color='#555555')
 
-        #pega o histórico e a contagem de ticks atual salva no dicionário do motor da simulação enviado como parâmetro
+        # pega o histórico e a contagem de ticks atual salva no dicionário do motor da simulação enviado como parâmetro
         historico = state.get("history", [])
         tick_atual = state.get("tick", 0)
 
         # pega a lista de TCB's (informações das tarefas) do dicionário
         tcbs_atuais = state.get("tcbs", [])
         task_ids = [tcb.id for tcb in tcbs_atuais] # pega só os id's das tarefas 
+        task_labels = [
+            self._format_y_label(
+                tcb.id,
+                getattr(tcb, "tipo_entidade", "PERIODICA"),
+                getattr(tcb, "tipo_servidor", None)
+            )
+            for tcb in tcbs_atuais
+        ]
         num_tasks = len(task_ids) 
 
-        # --------------------------- guardando dados da simualação para a função de exportação da imagem ---------------------------
+        # --------------------------- guardando dados da simulação para a função de exportação da imagem ---------------------------
 
-        #c ria um dicionário "export_data" para guardar algumas informações relevantes
+        # cria um dicionário "export_data" para guardar algumas informações relevantes
         self._export_data = {
             "tick": tick_atual, # número do tick atual
-            "task_ids": task_ids, # lista de id"s das tasks
-            "history_primitives": [] # uma lista vazia que vai receber o histórico "limpo", com apenas dados primitivos, ou seja, 
-                                     # apenas com os dados necessários para desenhar o gráfico
+            "task_ids": task_ids, # lista de id's das tasks
+            "task_labels": task_labels, # rótulos formatados para o eixo Y
+            "history_primitives": [] # uma lista vazia que vai receber o histórico "limpo", com apenas dados primitivos
         }
         # inicia um loop que vai olhar "foto por foto" (os snapshots) de tudo o que aconteceu em cada segundo da simulação
         for snap in historico:
@@ -150,8 +168,25 @@ class GanttPage(QWidget):
                 "tick": snap["tick"],
                 # extrai apenas o status (se está executando), qual tarefa está rodando e o número da CPU
                 "cpus": [{"status": c.status, "current_task_id": c.current_task_id, "cpu_id": c.cpu_id} for c in snap["cpus"]],
-                # extrai id, ingresso, estado, cor, execucoes_concluidas e prazo_absoluto
-                "tcbs": [{"id": t.id, "ingresso": t.ingresso, "estado": t.estado, "color": t.color, "execucoes_concluidas": t.execucoes_concluidas, "prazo_absoluto": t.prazo_absoluto} for t in snap["tcbs"]]
+                # extrai os campos necessários de cada tarefa/servidor
+                "tcbs": [
+                    {
+                        "id": t.id,
+                        "ingresso": t.ingresso,
+                        "estado": t.estado,
+                        "color": t.color,
+                        "execucoes_concluidas": t.execucoes_concluidas,
+                        "prazo_absoluto": t.prazo_absoluto,
+                        "prazo_relativo": getattr(t, "prazo_relativo", 0),
+                        "tipo_entidade": getattr(t, "tipo_entidade", "PERIODICA"),
+                        "is_server": getattr(t, "is_server", False),
+                        "tipo_servidor": getattr(t, "tipo_servidor", None),
+                        "tarefa_atendida_id": getattr(t, "tarefa_atendida_id", None),
+                        "cpu_alocada": getattr(t, "cpu_alocada", None),
+                        "eventos_absolutos": list(getattr(t, "eventos_absolutos", [])),
+                    }
+                    for t in snap["tcbs"]
+                ]
             })
 
         # ---------------------------------------------------------------------------------------------------------------------------
@@ -161,7 +196,7 @@ class GanttPage(QWidget):
 
         # Configurando os textos do eixo vertical
         self.ax.set_yticks(range(1, num_tasks + 1))
-        self.ax.set_yticklabels(task_ids)
+        self.ax.set_yticklabels(task_labels)
         self.ax.set_ylim(0.5, num_tasks + 0.5)
 
         # memória temporária para saber o estado da tarefa no instante imediatamente anterior ao atual
@@ -174,7 +209,7 @@ class GanttPage(QWidget):
             tcbs_snap = snap["tcbs"]
             cpus_snap = snap["cpus"]
 
-            # descobre qual tarefa está em qual CPU naquele momento
+            # descobre qual tarefa/servidor está em qual CPU naquele momento
             task_to_cpu = {}
             for cpu in cpus_snap: # procura por todas as cpus
                 if cpu.status == "EXECUTANDO" and cpu.current_task_id: # se aquela cpu estiver executando:
@@ -189,20 +224,35 @@ class GanttPage(QWidget):
                 
                 y_pos = task_y_map[tid] # pega em qual altura aquela tarefa deve ser desenhada (no "mapinha")
                 cor_tarefa = f"#{tcb.color.lstrip('#')}" # segurança para aceitar apenas cores válidas (sem "#" a mais)
+                tipo_entidade = getattr(tcb, "tipo_entidade", "PERIODICA")
+                is_server = getattr(tcb, "is_server", False)
+                tarefa_atendida_id = getattr(tcb, "tarefa_atendida_id", None)
+                eventos_absolutos = getattr(tcb, "eventos_absolutos", [])
 
                 # ------------------------------- trecho que desenha os retângulos das tarefas ---------------------------
                 if t >= tcb.ingresso: 
 
-                    # se a tarefa está executando, pinta um retângulo da cor da task no tick
+                    # se a tarefa/servidor está executando, pinta um retângulo da cor da entidade no tick
                     if tcb.estado == "EXECUTANDO":
                         self.ax.barh(y_pos, 1, left=t, color=cor_tarefa, edgecolor="black")
 
-                        # escreve o número da cpu em que está sendo executada a task no retângulo
+                        # descobre a CPU (para aperiódica/esporádica atendida por servidor, usa cpu_alocada)
                         cpu_id = task_to_cpu.get(tid)
+                        if cpu_id is None:
+                            cpu_id = getattr(tcb, "cpu_alocada", None)
+
                         if cpu_id is not None:
-                            self.ax.text(t + 0.5, y_pos, f"P{cpu_id}", 
+                            # se for servidor atendendo uma tarefa, mostra CPU e tarefa atendida
+                            if is_server and tarefa_atendida_id:
+                                texto_barra = f"P{cpu_id}→{tarefa_atendida_id}"
+                                fonte_barra = 6
+                            else:
+                                texto_barra = f"P{cpu_id}"
+                                fonte_barra = 7
+
+                            self.ax.text(t + 0.5, y_pos, texto_barra, 
                                          ha='center', va='center', 
-                                         color='white', fontsize=7, fontweight='bold')
+                                         color='white', fontsize=fonte_barra, fontweight='bold')
 
                     # se está na fila de prontas, pinta um retângulo branco no tick
                     elif tcb.estado == "PRONTA":
@@ -218,33 +268,49 @@ class GanttPage(QWidget):
 
                 # ------------------------------- trecho que desenha os eventos com os símbolos ---------------------------
 
-                # EVENTO: tarefa chegou na fila de prontas, analisado pelo instante de ingresso da task ou:
-                # se estiver CONCLUÍDA no instante anterior e no atual PRONTA ou EXECUTANDO, ela voltou agora
-                if t == tcb.ingresso or (prev_tcb and prev_tcb.estado == "CONCLUIDA" and tcb.estado in ["PRONTA", "EXECUTANDO"]):
-                    # representado por um triângulo e uma linha verde no tick em que ocorre o evento
-                    self.ax.text(t, y_pos + 0.38, "▲", color="#00FF00", ha="center", va="center", fontsize=9, zorder=4)
-                    self.ax.vlines(t, ymin=y_pos - 0.38, ymax=y_pos + 0.38, color="#00FF00", linewidth=1.5, zorder=3)
+                # EVENTO: chegada (release) conforme o tipo de entidade (não aplica a servidores)
+                if not is_server:
+                    is_release = False
+                    if tipo_entidade == "ESPORADICA":
+                        is_release = (t in eventos_absolutos)
+                    elif tipo_entidade == "APERIODICA":
+                        is_release = (t == tcb.ingresso)
+                    else:
+                        is_release = (
+                            t == tcb.ingresso or
+                            (prev_tcb and prev_tcb.estado == "CONCLUIDA" and tcb.estado in ["PRONTA", "EXECUTANDO"])
+                        )
+
+                    if is_release:
+                        # representado por um triângulo e uma linha verde no tick em que ocorre o evento
+                        self.ax.text(t, y_pos + 0.38, "▲", color="#00FF00", ha="center", va="center", fontsize=9, zorder=4)
+                        self.ax.vlines(t, ymin=y_pos - 0.38, ymax=y_pos + 0.38, color="#00FF00", linewidth=1.5, zorder=3)
                 
                 if prev_tcb:
-                    # EVENTO: terminou uma de suas execuções, analisado por mudanças no 
-                    # contador de execuções concluídas
-                    if prev_tcb.execucoes_concluidas < tcb.execucoes_concluidas:
+                    # EVENTO: terminou uma de suas execuções (apenas tarefas, não servidores)
+                    if not is_server and prev_tcb.execucoes_concluidas < tcb.execucoes_concluidas:
                         # representado por um quadrado azul e uma linha no tick em que ocorre o evento
                         self.ax.text(t, y_pos - 0.38, "■", color="#00BFFF", ha="center", va="center", fontsize=8, zorder=4)
                         self.ax.vlines(t, ymin=y_pos - 0.38, ymax=y_pos + 0.38, color="#00BFFF", linewidth=1.5, zorder=3)
 
-                    # EVENTO: tarefa foi suspensa, analisado pelo estado da task no instante anterior
+                    # EVENTO: tarefa/servidor foi suspenso, analisado pelo estado no instante anterior
                     if prev_tcb.estado != "SUSPENSA" and tcb.estado == "SUSPENSA":
                         # representado por um quadrado laranja
                         self.ax.text(t, y_pos, "■", color="#F39C12", ha="center", va="center", fontsize=9, zorder=4)
 
-                    # EVENTO: tarefa deixou de ser suspensa, analisado pelo estado da task no instante anterior
+                    # EVENTO: tarefa/servidor deixou de ser suspenso, analisado pelo estado no instante anterior
                     if prev_tcb.estado == "SUSPENSA" and tcb.estado not in ["SUSPENSA", "CANCELADA"]:
                         # representado por um "play" laranja
                         self.ax.text(t, y_pos, "▶", color="#F39C12", ha="center", va="center", fontsize=9, zorder=4)
 
-                # EVENTO: tarefa estourou o prazo, analisado se o prazo é o instante atual e se ela não está concluída
-                if t == tcb.prazo_absoluto and tcb.estado not in ["CONCLUIDA", "CANCELADA"]:
+                # EVENTO: tarefa estourou o prazo (ignora servidores e tarefas inativas/concluídas)
+                if (
+                    not is_server
+                    and getattr(tcb, "prazo_relativo", 0) > 0
+                    and tcb.prazo_absoluto is not None
+                    and t == tcb.prazo_absoluto
+                    and tcb.estado not in ["CONCLUIDA", "CANCELADA", "NÃO INICIADA", "AGUARDANDO"]
+                ):
                     # representado por um triângulo vermelho
                     self.ax.text(t, y_pos + 0.38, "▼", color="#E74C3C", ha="center", va="center", fontsize=9, zorder=5)
                     self.ax.vlines(t, ymin=y_pos - 0.38, ymax=y_pos + 0.38, color="#E74C3C", linewidth=1.5, zorder=3)
@@ -301,6 +367,7 @@ class GanttPage(QWidget):
             historico = data["history_primitives"]
             tick_atual = data["tick"]
             task_ids = data["task_ids"]
+            task_labels = data.get("task_labels", task_ids)
 
             # não permite desenhar se não existir nenhuma tarefa
             num_tasks = len(task_ids)
@@ -309,7 +376,7 @@ class GanttPage(QWidget):
 
             # cria um novo "mapinha" para o eixo y
             task_y_map = {tid: i + 1 for i, tid in enumerate(task_ids)}
-            #define o tamanho máximo do diagrama a ser desenhado
+            # define o tamanho máximo do diagrama a ser desenhado
             limite_x = max(15, tick_atual + 2)
 
             # calcula o tamanho da imagem e das fontes
@@ -330,7 +397,7 @@ class GanttPage(QWidget):
             # Dicionário temporário para lembrar o estado anterior da tarefa e detectar eventos
             prev_tcbs = {}
 
-            # a lógica aqui é identica à função "render_state"
+            # a lógica aqui é idêntica à função "render_state"
             for snap in historico:
                 t = snap["tick"]
                 
@@ -345,6 +412,10 @@ class GanttPage(QWidget):
                         continue
                     
                     y_pos = task_y_map[tid]
+                    tipo_entidade = tcb.get("tipo_entidade", "PERIODICA")
+                    is_server = tcb.get("is_server", False)
+                    tarefa_atendida_id = tcb.get("tarefa_atendida_id")
+                    eventos_absolutos = tcb.get("eventos_absolutos", [])
                     
                     if t >= tcb["ingresso"]:
                         if tcb["estado"] == "EXECUTANDO":
@@ -352,9 +423,19 @@ class GanttPage(QWidget):
                             ax.barh(y_pos, 1, left=t, color=cor_tarefa, edgecolor="black", linewidth=1.2, zorder=3)
                             
                             cpu_id = task_to_cpu.get(tid)
+                            if cpu_id is None:
+                                cpu_id = tcb.get("cpu_alocada")
+
                             if cpu_id is not None:
-                                ax.text(t + 0.5, y_pos, f"{cpu_id}", ha='center', va='center', 
-                                        color='white', fontweight='bold', fontsize=tamanho_fonte_cpu, zorder=4)
+                                if is_server and tarefa_atendida_id:
+                                    texto_barra = f"{cpu_id}→{tarefa_atendida_id}"
+                                    fonte_barra = max(4, tamanho_fonte_cpu - 2)
+                                else:
+                                    texto_barra = f"{cpu_id}"
+                                    fonte_barra = tamanho_fonte_cpu
+
+                                ax.text(t + 0.5, y_pos, texto_barra, ha='center', va='center', 
+                                        color='white', fontweight='bold', fontsize=fonte_barra, zorder=4)
                                 
                         elif tcb["estado"] == "PRONTA":
                             ax.barh(y_pos, 1, left=t, color="white", edgecolor="black", linewidth=1.2, zorder=3)
@@ -364,14 +445,26 @@ class GanttPage(QWidget):
 
                     prev_tcb = prev_tcbs.get(tid)
                     
-                    # EVENTO: Chegada (▲ verde)
-                    if t == tcb["ingresso"] or (prev_tcb and prev_tcb["estado"] == "CONCLUIDA" and tcb["estado"] in ["PRONTA", "EXECUTANDO"]):
-                        ax.text(t, y_pos + 0.38, "▲", color="#00FF00", ha="center", va="center", fontsize=9, zorder=5)
-                        ax.vlines(t, ymin=y_pos - 0.38, ymax=y_pos + 0.38, color="#00FF00", linewidth=1.5, zorder=4)
+                    # EVENTO: Chegada (▲ verde) - apenas para tarefas
+                    if not is_server:
+                        is_release = False
+                        if tipo_entidade == "ESPORADICA":
+                            is_release = (t in eventos_absolutos)
+                        elif tipo_entidade == "APERIODICA":
+                            is_release = (t == tcb["ingresso"])
+                        else:
+                            is_release = (
+                                t == tcb["ingresso"] or
+                                (prev_tcb and prev_tcb["estado"] == "CONCLUIDA" and tcb["estado"] in ["PRONTA", "EXECUTANDO"])
+                            )
+
+                        if is_release:
+                            ax.text(t, y_pos + 0.38, "▲", color="#00FF00", ha="center", va="center", fontsize=9, zorder=5)
+                            ax.vlines(t, ymin=y_pos - 0.38, ymax=y_pos + 0.38, color="#00FF00", linewidth=1.5, zorder=4)
                     
                     if prev_tcb:
-                        # EVENTO: Término (■ azul) - Usando .get() para evitar erro caso a chave não tenha sido salva
-                        if prev_tcb.get("execucoes_concluidas", 0) < tcb.get("execucoes_concluidas", 0):
+                        # EVENTO: Término (■ azul) - apenas para tarefas
+                        if not is_server and prev_tcb.get("execucoes_concluidas", 0) < tcb.get("execucoes_concluidas", 0):
                             ax.text(t, y_pos - 0.38, "■", color="#00BFFF", ha="center", va="center", fontsize=8, zorder=5)
                             ax.vlines(t, ymin=y_pos - 0.38, ymax=y_pos + 0.38, color="#00BFFF", linewidth=1.5, zorder=4)
                         
@@ -383,9 +476,15 @@ class GanttPage(QWidget):
                         if prev_tcb["estado"] == "SUSPENSA" and tcb["estado"] not in ["SUSPENSA", "CANCELADA"]:
                             ax.text(t, y_pos, "▶", color="#F39C12", ha="center", va="center", fontsize=9, zorder=5)
                     
-                    # EVENTO: Perda de Prazo (▼ vermelho)
+                    # EVENTO: Perda de Prazo (▼ vermelho) - apenas para tarefas ativas
                     prazo_abs = tcb.get("prazo_absoluto")
-                    if prazo_abs is not None and t == prazo_abs and tcb["estado"] not in ["CONCLUIDA", "CANCELADA"]:
+                    if (
+                        not is_server
+                        and tcb.get("prazo_relativo", 0) > 0
+                        and prazo_abs is not None
+                        and t == prazo_abs
+                        and tcb["estado"] not in ["CONCLUIDA", "CANCELADA", "NÃO INICIADA", "AGUARDANDO"]
+                    ):
                         ax.text(t, y_pos + 0.38, "▼", color="#E74C3C", ha="center", va="center", fontsize=9, zorder=6)
                         ax.vlines(t, ymin=y_pos - 0.38, ymax=y_pos + 0.38, color="#E74C3C", linewidth=1.5, zorder=4)
 
@@ -413,9 +512,9 @@ class GanttPage(QWidget):
 
             ax.set_ylim(0.5, num_tasks + 0.5)
             ax.set_yticks(range(1, num_tasks + 1))
-            ax.set_yticklabels(task_ids, fontsize=tamanho_fonte_y)
+            ax.set_yticklabels(task_labels, fontsize=tamanho_fonte_y)
 
-            # ama grade suave no fundo
+            # uma grade suave no fundo
             ax.grid(True, axis='x', linestyle=':', color='gray', alpha=0.7, zorder=0)
 
             # ajusta os espaços e salva a imagem forçando o formato SVG (DPI foi removido por ser irrelevante para vetores)

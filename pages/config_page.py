@@ -1,4 +1,5 @@
-import os 
+import os
+import re
 from PySide6.QtWidgets import ( 
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
     QComboBox, QSpinBox, QRadioButton, QFileDialog, QTableWidget, 
@@ -204,7 +205,6 @@ T3; 3357FF; 0; 8; 20; 16; -""" # texto base com config padrao
             self.log_message("Erro: O arquivo de configuração está vazio.", "ERROR") # avisa erro no log
             return
 
-        
         if len(lines) < 2: # checa se tem menos de 2 linhas, se não tiver não tem tarrefas gera erro (requisito 3.3.1)
             self.log_message("Erro: O arquivo de configuração deve ter PELO MENOS 2 LINHAS (Linha 1: Parâmetros do SO, Linhas seguintes: Tarefas).", "ERROR") 
             return
@@ -255,8 +255,8 @@ T3; 3357FF; 0; 8; 20; 16; -""" # texto base com config padrao
         self.spin_quantum.blockSignals(False) # destrava sinais do quantum
 
         parsed_tasks = [] # lista de tarefas interpretadas com sucesso
-        ignored_aperiodic_count = 0 # contador de aperiodicas ignoradas
         error_count = 0 # contador de erros de tarefas
+        counts = {"PERIODICA": 0, "APERIODICA": 0, "ESPORADICA": 0, "SERVIDOR": 0} # contadores por tipo
 
         for line_num, line in enumerate(lines[1:], start=2): # percorre da segunda linha em diante
             clean_line = line.rstrip(';') # limpa ponto e virgula no final
@@ -278,20 +278,69 @@ T3; 3357FF; 0; 8; 20; 16; -""" # texto base com config padrao
             try:
                 t_ingresso, t_duracao = int(parts[2]), int(parts[3]) # converte ingresso e duracao
                 t_periodo, t_prazo = int(parts[4]), int(parts[5]) # converte periodo e prazo
-                t_eventos = parts[6] if len(parts) > 6 else "-" # pega eventos se houver ou bota hifen, no caso ainda não temos né
+                t_eventos = parts[6] if len(parts) > 6 and parts[6] else "-" # pega eventos se houver ou bota hifen
             except ValueError: # se falhar ao converter inteiros
                 self.log_message(f"Erro [Linha {line_num}]: Parâmetros numéricos inválidos na tarefa '{t_id}'.", "ERROR") # loga erro
                 error_count += 1
                 continue
 
-            if t_periodo == 0: # se periodo for zero é aperiodica
-                ignored_aperiodic_count += 1 # incrementa contagem
-                self.log_message(f"Aviso: A tarefa '{t_id}' é Aperiódica (Período: 0) e foi IGNORADA.", "WARNING") # loga aviso que ignorou
+            if t_ingresso < 0 or t_duracao <= 0: # valida ingresso e duracao
+                self.log_message(f"Erro [Linha {line_num}]: Ingresso deve ser >= 0 e duração > 0 na tarefa '{t_id}'.", "ERROR")
+                error_count += 1
                 continue
-            elif t_periodo < 0: # se periodo for negativo
-                error_count += 1 # incrementa erros
-                self.log_message(f"Erro [Linha {line_num}]: Período negativo ({t_periodo}) na tarefa '{t_id}' é inválido.", "ERROR") 
-                continue
+
+            # verifica se o id corresponde a um servidor (BSxx, PSxx, DSxx, SSxx)
+            server_match = re.match(r"^(BS|PS|DS|SS)\d+$", t_id.upper())
+            if server_match:
+                server_type = server_match.group(1) # pega o tipo do servidor
+                if server_type in ("PS", "DS", "SS") and t_periodo <= 0: # servidores periodicos exigem periodo > 0
+                    self.log_message(f"Erro [Linha {line_num}]: Servidor {server_type} ('{t_id}') exige período > 0.", "ERROR")
+                    error_count += 1
+                    continue
+                counts["SERVIDOR"] += 1
+
+            elif t_periodo == 0: # se periodo for zero é aperiodica
+                counts["APERIODICA"] += 1
+
+            elif t_periodo < 0: # se periodo for negativo é esporadica
+                min_interarrival = abs(t_periodo) # tempo minimo entre chegadas consecutivas
+                if t_eventos == "-": # esporadica precisa da lista de eventos
+                    self.log_message(f"Erro [Linha {line_num}]: Tarefa esporádica '{t_id}' precisa da lista de eventos.", "ERROR")
+                    error_count += 1
+                    continue
+
+                try:
+                    rel_instants = [int(x.strip()) for x in t_eventos.split(",") if x.strip()] # converte eventos relativos
+                except ValueError:
+                    self.log_message(f"Erro [Linha {line_num}]: Lista de eventos inválida ('{t_eventos}') na tarefa '{t_id}'.", "ERROR")
+                    error_count += 1
+                    continue
+
+                if not rel_instants or any(inst < 0 for inst in rel_instants): # valida se eventos sao inteiros >= 0
+                    self.log_message(f"Erro [Linha {line_num}]: Eventos da tarefa '{t_id}' devem ser inteiros >= 0.", "ERROR")
+                    error_count += 1
+                    continue
+
+                abs_instants = sorted(t_ingresso + inst for inst in rel_instants) # soma ao ingresso e ordena
+                violou_minimo = False
+                for i in range(1, len(abs_instants)): # checa distancia minima entre chegadas consecutivas
+                    if abs_instants[i] - abs_instants[i - 1] < min_interarrival:
+                        self.log_message(
+                            f"Erro [Linha {line_num}]: Eventos {abs_instants[i - 1]} e {abs_instants[i]} da tarefa '{t_id}' "
+                            f"violam o tempo mínimo entre chegadas ({min_interarrival}). Tarefa ignorada.",
+                            "ERROR"
+                        )
+                        error_count += 1
+                        violou_minimo = True
+                        break
+
+                if violou_minimo:
+                    continue
+
+                counts["ESPORADICA"] += 1
+
+            else: # periodo > 0 é tarefa periodica normal
+                counts["PERIODICA"] += 1
 
             parsed_tasks.append({ # adiciona tarefa validada na lista
                 "id": t_id, "color": t_color, "ingresso": t_ingresso,
@@ -305,10 +354,14 @@ T3; 3357FF; 0; 8; 20; 16; -""" # texto base com config padrao
             self.log_message("Aviso: Nenhuma tarefa válida foi encontrada/carregada do arquivo.", "WARNING")
         else:
             self.log_message(f"Sucesso: Configuração de '{source_name}' carregada com sucesso!", "SUCCESS") 
-            self.log_message(f"Resumo: {len(self.tasks_data)} tarefas periódicas ativas carregadas.", "INFO") # resumo de contagem
+            self.log_message(
+                f"Resumo: {counts['PERIODICA']} periódica(s), {counts['APERIODICA']} aperiódica(s), "
+                f"{counts['ESPORADICA']} esporádica(s) e {counts['SERVIDOR']} servidor(es) carregado(s).",
+                "INFO"
+            ) # resumo de contagem
 
-        if ignored_aperiodic_count > 0: # se teve aperiodicas ignoradas
-            self.log_message(f"Nota: Total de {ignored_aperiodic_count} tarefa(s) aperiódica(s) desconsiderada(s).", "WARNING") # da o log do total delas
+        if error_count > 0: # se teve linhas com erro
+            self.log_message(f"Nota: Total de {error_count} linha(s) ignorada(s) por erro de validação.", "WARNING")
 
         self.emit_config_changed() # avisa o sistema que a config mudou
 

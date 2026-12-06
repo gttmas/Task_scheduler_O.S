@@ -1,4 +1,4 @@
-from typing import List, Callable, Dict, Tuple
+from typing import List, Callable, Dict, Tuple, Optional
 from core.tcb import TaskControlBlock
 from core.cpu import CPU
 
@@ -10,11 +10,15 @@ def get_rm_priority_key(tcb: TaskControlBlock, is_running: bool = False) -> Tupl
     rate monotonic (RM) + critérios estritos de desempate 
     critério do algoritmo: menor período
     """
+    # Background Server (BS) tem sempre a menor prioridade do sistema (1 > 0)
+    bg_tier = 1 if (tcb.is_server and tcb.tipo_servidor == "BS") else 0
+
     # Atribui 0 para tarefas em execução e 1 para tarefas na fila.
     # Como números menores têm maior prioridade, isso garante o desempate
     running_affinity = 0 if (is_running or tcb.estado == "EXECUTANDO") else 1
 
     return (
+        bg_tier,                #  0 = periódicas e servidores PS/DS/SS | 1 = Background Server
         tcb.periodo,            #  Menor período = maior prioridade
         running_affinity,       #  Desempate 1  Prioriza tarefa já em execução
         tcb.prazo_absoluto,     #  Desempate 2  Menor prazo absoluto
@@ -29,9 +33,12 @@ def get_edf_priority_key(tcb: TaskControlBlock, is_running: bool = False) -> Tup
     earliest deadline first (EDF) + critérios estritos de desempate 
     critério do algoritmo: menor prazo absoluto
     """
+    # Background Server (BS) tem sempre a menor prioridade do sistema (1 > 0)
+    bg_tier = 1 if (tcb.is_server and tcb.tipo_servidor == "BS") else 0
     running_affinity = 0 if (is_running or tcb.estado == "EXECUTANDO") else 1
 
     return (
+        bg_tier,                #  0 = periódicas e servidores PS/DS/SS | 1 = Background Server
         tcb.prazo_absoluto,     #  Algoritmo EDF: Menor prazo absoluto
         running_affinity,       #  Desempate 1: Prioriza tarefa já em execução
         tcb.ingresso,           #  Desempate 3: Instante de ingresso 
@@ -46,12 +53,12 @@ SCHEDULER_REGISTRY: Dict[str, Callable[[TaskControlBlock, bool], Tuple]] = {
     "EDF": get_edf_priority_key,
 }
 
+
 class RealTimeScheduler:
     """
     classe responsável por receber os dados de entrada (TCBs, CPUs, Fila, Tick)
     e fazer a alocação e preempção usando o algoritmo selecionado.
     """
-
 
     @staticmethod
     def register_algorithm(name: str, priority_func: Callable[[TaskControlBlock, bool], Tuple]):
@@ -59,53 +66,160 @@ class RealTimeScheduler:
         SCHEDULER_REGISTRY[name.upper().strip()] = priority_func
 
     @staticmethod
+    def _devolver_tarefa_servidor(
+        server: TaskControlBlock,
+        tcb_map: Dict[str, TaskControlBlock],
+        aperiodic_queue: List[TaskControlBlock]
+    ) -> None:
+        """Se o servidor estava atendendo uma tarefa, devolve ela para o início da fila aperiódica."""
+        if server.tarefa_atendida_id is not None and server.tarefa_atendida_id in tcb_map:
+            ap_task = tcb_map[server.tarefa_atendida_id]
+            if ap_task.estado not in ["CONCLUIDA", "CANCELADA", "SUSPENSA"]:
+                ap_task.estado = "PRONTA"
+                ap_task.cpu_alocada = None
+                if ap_task not in aperiodic_queue:
+                    aperiodic_queue.insert(0, ap_task)
+        server.tarefa_atendida_id = None
+
+    @staticmethod
+    def _processar_recargas_servidor(server: TaskControlBlock, current_tick: int) -> None:
+        """Atualiza a capacidade restante do servidor de acordo com seu tipo (BS, PS, DS, SS)."""
+        tipo = server.tipo_servidor
+
+        if tipo == "BS":
+            # Background Server não tem orçamento limitado
+            return
+
+        if tipo in ("PS", "DS"):
+            # Recarrega no início de cada período do servidor
+            if server.periodo > 0 and current_tick >= server.proximo_release:
+                server.capacidade_restante = server.capacidade_total
+                server.duracao_restante = server.capacidade_restante
+                prazo_base = server.prazo_relativo if server.prazo_relativo > 0 else server.periodo
+                server.prazo_absoluto = server.proximo_release + prazo_base
+                while server.proximo_release <= current_tick:
+                    server.proximo_release += server.periodo
+
+        elif tipo == "SS":
+            # Sporadic Server: aplica recargas pendentes agendadas para <= current_tick
+            # Espera itens no formato (tick_recarga, quantidade)
+            restantes = []
+            for tick_recarga, quantidade in server.recargas_pendentes:
+                if tick_recarga <= current_tick:
+                    server.capacidade_restante = min(
+                        server.capacidade_total,
+                        server.capacidade_restante + quantidade
+                    )
+                else:
+                    restantes.append((tick_recarga, quantidade))
+            server.recargas_pendentes = restantes
+            server.duracao_restante = server.capacidade_restante
+
+    @staticmethod
     def run(
         tcbs: List[TaskControlBlock],
         cpus: List[CPU],
         ready_queue: List[TaskControlBlock],
         current_tick: int,
-        algorithm: str = "EDF"
+        algorithm: str = "EDF",
+        aperiodic_queue: Optional[List[TaskControlBlock]] = None
     ) -> None:
-        #tudo pra maiúsculo pra ficar de acordo com o dicionário        
+        if aperiodic_queue is None:
+            aperiodic_queue = []
+
+        # tudo pra maiúsculo pra ficar de acordo com o dicionário
         algo_str = algorithm.upper()
-        #extrai a substring RM ou EDF e seta como chave do dic 
+        # extrai a substring RM ou EDF e seta como chave do dic
         if "RM" in algo_str:
             algo_key = "RM"
         elif "EDF" in algo_str:
             algo_key = "EDF"
         else:
-            algo_key = "EDF" #se não tiver a substring usa o edf como padrão
-        
+            algo_key = "EDF"  # se não tiver a substring usa o edf como padrão
+
         # busca o algoritmo cadastrado
         priority_func = SCHEDULER_REGISTRY.get(algo_key, get_edf_priority_key)
         tcb_map = {t.id: t for t in tcbs}
 
-        # atualiza liberações no tick atual e transiciona para PRONTA
+        # IDs de tarefas atualmente vinculadas a algum servidor
+        served_ids = {
+            t.tarefa_atendida_id for t in tcbs
+            if t.is_server and t.tarefa_atendida_id is not None
+        }
+
+        # 1. Atualiza liberações de tarefas periódicas, aperiódicas e esporádicas
         for tcb in tcbs:
-            #ignora tarefas concluidas/suspensas/canceladas
+            # ignora servidores nesta etapa (tratados logo abaixo)
+            if tcb.is_server:
+                continue
+
+            # ignora tarefas concluidas/suspensas/canceladas
             if tcb.estado in ["SUSPENSA", "CANCELADA"] or tcb.execucoes_concluidas >= tcb.limite_execucoes:
                 continue
-            #ve se o relógio atingiu o tempo de liberação da tarefa, e então coloca na fila de prontas
+
+            # tarefas aperiódicas ou esporádicas entram na aperiodic_queue
+            if tcb.tipo_entidade in ("APERIODICA", "ESPORADICA"):
+                if tcb.proximo_release is not None and tcb.proximo_release <= current_tick:
+                    if tcb not in aperiodic_queue and tcb.estado != "EXECUTANDO" and tcb.id not in served_ids:
+                        tcb.estado = "PRONTA"
+                        aperiodic_queue.append(tcb)
+                continue
+
+            # tarefas periódicas: vê se o relógio atingiu o tempo de liberação e coloca na fila de prontas
             if tcb.proximo_release <= current_tick:
                 if tcb not in ready_queue and tcb.estado != "EXECUTANDO":
                     tcb.estado = "PRONTA"
                     ready_queue.append(tcb)
 
-        #ordena a fila de prontos com base na função do algoritmo escolhido
+        # 2. Atualiza recargas e elegibilidade dos servidores
+        for tcb in tcbs:
+            if not tcb.is_server:
+                continue
+            if tcb.estado in ["SUSPENSA", "CANCELADA"] or current_tick < tcb.ingresso:
+                continue
+
+            RealTimeScheduler._processar_recargas_servidor(tcb, current_tick)
+
+            tem_trabalho = bool(aperiodic_queue) or (tcb.tarefa_atendida_id is not None)
+            tem_capacidade = (tcb.tipo_servidor == "BS") or (tcb.capacidade_restante > 0)
+
+            # Regra do Polling Server (PS): sem trabalho na fila, perde a capacidade restante imediatamente
+            if tcb.tipo_servidor == "PS" and not tem_trabalho and tcb.capacidade_restante > 0:
+                tcb.capacidade_restante = 0
+                tcb.duracao_restante = 0
+                tem_capacidade = False
+
+            # Se o servidor está sem trabalho ou sem capacidade, remove da CPU e da ready_queue
+            if not tem_trabalho or not tem_capacidade:
+                for cpu in cpus:
+                    if cpu.status == CPU.STATUS_EXECUTANDO and cpu.current_task_id == tcb.id:
+                        cpu.release_task(tcb)
+                        RealTimeScheduler._devolver_tarefa_servidor(tcb, tcb_map, aperiodic_queue)
+                if tcb in ready_queue:
+                    ready_queue.remove(tcb)
+                tcb.estado = "AGUARDANDO"
+                continue
+
+            # Servidor elegível: entra na ready_queue se ainda não estiver nela nem executando
+            if tcb not in ready_queue and tcb.estado != "EXECUTANDO":
+                tcb.estado = "PRONTA"
+                ready_queue.append(tcb)
+
+        # 3. Ordena a fila de prontos com base na função do algoritmo escolhido
         ready_queue.sort(key=lambda t: priority_func(t, False))
 
-        #aloca tarefas da fila nas CPUs que estiverem desligadas
+        # 4. Aloca tarefas da fila nas CPUs que estiverem desligadas
         for cpu in cpus:
             if cpu.status == CPU.STATUS_DESLIGADA and ready_queue:
                 next_task = ready_queue.pop(0)
                 cpu.assign_task(next_task)
 
-        # avalia preempção nas CPUs que estão rodando tarefas
+        # 5. Avalia preempção nas CPUs que estão rodando tarefas
         while ready_queue:
-            top_ready_task = ready_queue[0]#pega o elemento de maior prioridade
-            top_ready_key = priority_func(top_ready_task, False)#calcula a prioridade da tarefa
+            top_ready_task = ready_queue[0]  # pega o elemento de maior prioridade
+            top_ready_key = priority_func(top_ready_task, False)  # calcula a prioridade da tarefa
 
-            #variáveis pra armazenar a cpu com a tarefa de menor prioridade do sistema
+            # variáveis pra armazenar a cpu com a tarefa de menor prioridade do sistema
             worst_cpu = None
             worst_running_key = None
 
@@ -121,28 +235,54 @@ class RealTimeScheduler:
 
             # se a tarefa do topo da fila for mais prioritária que a pior na CPU realiza preempção trocando a que está executando
             if worst_cpu and worst_running_key and top_ready_key < worst_running_key:
-                #salva o id da task em uma variável
+                # salva o id da task em uma variável
                 preempted_task = tcb_map[worst_cpu.current_task_id]
 
-                #libera da cpu, muda o estado e inclue na fila de prontas
+                # se a tarefa preemptada for um servidor, devolve a tarefa atendida para a fila aperiódica
+                if preempted_task.is_server:
+                    RealTimeScheduler._devolver_tarefa_servidor(preempted_task, tcb_map, aperiodic_queue)
+
+                # libera da cpu, muda o estado e inclue na fila de prontas
                 worst_cpu.release_task(preempted_task)
                 preempted_task.estado = "PRONTA"
                 ready_queue.append(preempted_task)
 
-                ready_queue.sort(key=lambda t: priority_func(t, False))#reordena a fila após adicionar a tarefa preemptada
+                ready_queue.sort(key=lambda t: priority_func(t, False))  # reordena a fila após adicionar a tarefa preemptada
 
-                #coloca a tarefa do topo da fila em execução na cpu
+                # coloca a tarefa do topo da fila em execução na cpu
                 new_task = ready_queue.pop(0)
                 worst_cpu.assign_task(new_task)
             else:
                 break
 
-#funciona como um ponto de entrada pro resto do código, repassando os argumentos recebidos pro método RealTimeScheduler.run()
+        # 6. Vincula tarefas da aperiodic_queue aos servidores que estão executando nas CPUs
+        for cpu in cpus:
+            if cpu.status == CPU.STATUS_EXECUTANDO and cpu.current_task_id in tcb_map:
+                running_task = tcb_map[cpu.current_task_id]
+                if running_task.is_server and running_task.tarefa_atendida_id is None:
+                    if aperiodic_queue:
+                        ap_task = aperiodic_queue.pop(0)
+                        running_task.tarefa_atendida_id = ap_task.id
+                        ap_task.estado = "EXECUTANDO"
+                        ap_task.cpu_alocada = running_task.cpu_alocada
+                    else:
+                        # Caso haja mais servidores alocados do que tarefas na fila, libera o excedente
+                        cpu.release_task(running_task)
+                        if running_task.tipo_servidor == "PS":
+                            running_task.capacidade_restante = 0
+                            running_task.duracao_restante = 0
+                        running_task.estado = "AGUARDANDO"
+                        if ready_queue:
+                            cpu.assign_task(ready_queue.pop(0))
+
+
+# funciona como um ponto de entrada pro resto do código, repassando os argumentos recebidos pro método RealTimeScheduler.run()
 def run_scheduler(
-    tcbs: List[TaskControlBlock],#lita de tcbs
-    cpus: List[CPU],#lista de cpus
-    ready_queue: List[TaskControlBlock],#lista de prontas
-    current_tick: int,#tick atual
-    algorithm: str = "EDF"#algritmo
+    tcbs: List[TaskControlBlock],  # lista de tcbs
+    cpus: List[CPU],  # lista de cpus
+    ready_queue: List[TaskControlBlock],  # lista de prontas
+    current_tick: int,  # tick atual
+    algorithm: str = "EDF",  # algoritmo
+    aperiodic_queue: Optional[List[TaskControlBlock]] = None  # fila de aperiódicas/esporádicas
 ) -> None:
-    RealTimeScheduler.run(tcbs, cpus, ready_queue, current_tick, algorithm)#chama a função atual repassando
+    RealTimeScheduler.run(tcbs, cpus, ready_queue, current_tick, algorithm, aperiodic_queue)  # chama a função atual repassando
