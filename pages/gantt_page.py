@@ -51,9 +51,9 @@ class GanttPage(QWidget):
         row1_layout.setAlignment(Qt.AlignCenter)
         row1_layout.setSpacing(18)
 
-        lbl_leg1 = QLabel("<span style='color:#2ECC71;'>■</span> Periódica (Sólido)")
-        lbl_leg2 = QLabel("<span style='color:#3498DB;'>╬</span> Servidor (Hachura Cruzada + Borda Tracejada)")
-        lbl_leg3 = QLabel("<span style='color:#E67E22;'>⠿</span> Aperiódica/Esporádica (Pontilhado + Borda do Servidor)")
+        lbl_leg1 = QLabel("<span style='color:#2ECC71;'>■</span> Periódica")
+        lbl_leg2 = QLabel("<span style='color:#3498DB;'>╬</span> Servidor (Hachura Cruzada)")
+        lbl_leg3 = QLabel("<span style='color:#E67E22;'>⠿</span> Aperiódica/Esporádica (+ Borda da cor do Servidor)")
         lbl_leg4 = QLabel("⬜ Pronta")
         lbl_leg5 = QLabel("▧ Suspensa")
         lbl_leg6 = QLabel("[Vazio] Inativa / Ociosa")

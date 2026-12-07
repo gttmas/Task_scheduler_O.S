@@ -214,7 +214,21 @@ class RealTimeScheduler:
 
             RealTimeScheduler._processar_recargas_servidor(tcb, current_tick)
 
-            tem_trabalho = bool(aperiodic_queue) or (tcb.tarefa_atendida_id is not None)
+            # Verifica se há tarefa na fila, no próprio servidor ou em servidor menos prioritário
+            tcb_key = priority_func(tcb, tcb.estado == "EXECUTANDO")
+            tem_trabalho_preemptavel = any(
+                other.is_server
+                and other.id != tcb.id
+                and other.tarefa_atendida_id is not None
+                and tcb_key < priority_func(other, other.estado == "EXECUTANDO")
+                for other in tcbs
+            )
+
+            tem_trabalho = (
+                bool(aperiodic_queue)
+                or (tcb.tarefa_atendida_id is not None)
+                or tem_trabalho_preemptavel
+            )
             tem_capacidade = (tcb.tipo_servidor == "BS") or (tcb.capacidade_restante > 0)
 
             # Regra do Polling Server (PS): sem trabalho na fila, perde a capacidade restante imediatamente
