@@ -320,13 +320,23 @@ class SimulationEngine:
 
                 # se a tarefa concluiu a sua execução:
                 if running_task.duracao_restante <= 0:
-                    running_task.estado = "CONCLUIDA"
                     running_task.execucoes_concluidas += 1
 
-                    # reseta os valores para a próxima vez que ela for liberada (por causa do período)
-                    running_task.duracao_restante = running_task.duracao_total
-                    running_task.proximo_release += running_task.periodo
-                    running_task.prazo_absoluto = running_task.proximo_release + running_task.prazo_relativo
+                    atingiu_limite = (
+                        running_task.limite_execucoes is not None
+                        and running_task.limite_execucoes > 0
+                        and running_task.execucoes_concluidas >= running_task.limite_execucoes
+                    )
+
+                    if atingiu_limite:
+                        running_task.estado = "CONCLUIDA"
+                        running_task.proximo_release = None
+                        running_task.prazo_absoluto = None
+                    else:
+                        running_task.estado = "AGUARDANDO"
+                        running_task.duracao_restante = running_task.duracao_total
+                        running_task.proximo_release += running_task.periodo
+                        running_task.prazo_absoluto = running_task.proximo_release + running_task.prazo_relativo
 
                     # tira a tarefa da CPU
                     cpu.release_task(running_task)
@@ -357,20 +367,21 @@ class SimulationEngine:
                     if client_task.instancias_pendentes:
                         client_task.instancias_pendentes.pop(0)
 
-                    client_task.duracao_restante = client_task.duracao_total
-
                     # se ainda houver outras ativações pendentes na fila, atualiza o prazo para a mais antiga
                     if client_task.instancias_pendentes:
+                        client_task.duracao_restante = client_task.duracao_total
                         client_task.prazo_absoluto = client_task.instancias_pendentes[0]["prazo_absoluto"]
                         client_task.estado = "PRONTA"
+                    elif client_task.proximo_evento_idx < len(client_task.eventos_absolutos):
+                        client_task.duracao_restante = client_task.duracao_total
+                        client_task.estado = "AGUARDANDO"
+                        next_rel = client_task.eventos_absolutos[client_task.proximo_evento_idx]
+                        client_task.proximo_release = next_rel
+                        client_task.prazo_absoluto = next_rel + client_task.prazo_relativo
                     else:
                         client_task.estado = "CONCLUIDA"
-                        if client_task.proximo_evento_idx < len(client_task.eventos_absolutos):
-                            next_rel = client_task.eventos_absolutos[client_task.proximo_evento_idx]
-                            client_task.proximo_release = next_rel
-                            client_task.prazo_absoluto = next_rel + client_task.prazo_relativo
-                        else:
-                            client_task.proximo_release = None
+                        client_task.proximo_release = None
+                        client_task.prazo_absoluto = None
                 else:
                     client_task.estado = "CONCLUIDA"
 
@@ -386,7 +397,7 @@ class SimulationEngine:
             # se a capacidade do servidor acabou neste tick, devolve tarefa pendente e libera a CPU
             if server.capacidade_restante <= 0:
                 self._release_server_client(server)
-                server.estado = "CONCLUIDA"
+                server.estado = "AGUARDANDO"
                 server.execucoes_concluidas += 1
                 cpu.release_task(server)
 

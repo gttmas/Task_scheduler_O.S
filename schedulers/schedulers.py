@@ -154,14 +154,19 @@ class RealTimeScheduler:
             if t.is_server and t.tarefa_atendida_id is not None
         }
 
-        # 1. Atualiza liberações de tarefas periódicas, aperiódicas e esporádicas
+        # 1 a   tualiza liberações de tarefas periódicas, aperiódicas e esporádicas
         for tcb in tcbs:
             # ignora servidores nesta etapa (tratados logo abaixo)
             if tcb.is_server:
                 continue
 
-            # ignora tarefas concluidas/suspensas/canceladas
-            if tcb.estado in ["SUSPENSA", "CANCELADA"] or tcb.execucoes_concluidas >= tcb.limite_execucoes:
+            # ignora tarefas concluidas/suspensas/canceladas ou que atingiram o limite de execuções
+            atingiu_limite = (
+                tcb.limite_execucoes is not None
+                and tcb.limite_execucoes > 0
+                and tcb.execucoes_concluidas >= tcb.limite_execucoes
+            )
+            if tcb.estado in ["CONCLUIDA", "SUSPENSA", "CANCELADA"] or atingiu_limite:
                 continue
 
             # tarefas esporádicas: libera todos os eventos com instante <= current_tick
@@ -205,11 +210,11 @@ class RealTimeScheduler:
                     tcb.estado = "PRONTA"
                     ready_queue.append(tcb)
 
-        # 2. Atualiza recargas e elegibilidade dos servidores
+        # 2 atualiza recargas e elegibilidade dos servidores
         for tcb in tcbs:
             if not tcb.is_server:
                 continue
-            if tcb.estado in ["SUSPENSA", "CANCELADA"] or current_tick < tcb.ingresso:
+            if tcb.estado in ["CONCLUIDA", "SUSPENSA", "CANCELADA"] or current_tick < tcb.ingresso:
                 continue
 
             RealTimeScheduler._processar_recargas_servidor(tcb, current_tick)

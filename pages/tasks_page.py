@@ -219,7 +219,9 @@ class TasksPage(QWidget):
         self.spin_prazo.setEnabled(not is_server)
 
         # ajusta os valores padrão automaticamente pra evitar lixo nos campos travados
-        if is_aperiodic or is_sporadic:
+        if is_sporadic:
+            self.spin_periodo.setValue(-1)
+        elif is_aperiodic:
             self.spin_periodo.setValue(0)
         elif self.spin_periodo.value() <= 0:
             self.spin_periodo.setValue(10)
@@ -248,13 +250,20 @@ class TasksPage(QWidget):
         is_sporadic = (tipo == "ESPORADICA")
         is_aperiodic = (tipo == "APERIODICA")
 
+        if is_sporadic:
+            periodo = -1
+        elif is_aperiodic:
+            periodo = 0
+        else:
+            periodo = self.spin_periodo.value()
+
         # pega os valores dos dados recebidos, limpa espaços brancos em texto e já manda os campos de tipo/servidor/eventos
         task_data = {
             "id": self.txt_id.text().strip() or f"TD{self.dynamic_task_count}",
             "color": self.txt_color.text().strip() or "E74C3C",
             "duracao": self.spin_duracao.value(),
-            "periodo": 0 if (is_aperiodic or is_sporadic) else self.spin_periodo.value(),
-            "prazo": 0 if is_server else self.spin_prazo.value(),
+            "periodo": periodo,
+            "prazo": periodo if is_server else self.spin_prazo.value(),
             "eventos": self.txt_eventos.text().strip() if is_sporadic else "-",
             "tipo_entidade": tipo,
             "is_server": is_server,
